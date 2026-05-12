@@ -1,0 +1,474 @@
+// MarketingManager · Indira IVF · pilot schema
+// Postgres recommended for production. SQLite works for local dev (set DATABASE_URL="file:./dev.db" + provider="sqlite")
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ============================================================
+// USERS & AUTH
+// ============================================================
+
+model User {
+  id            String    @id @default(cuid())
+  email         String    @unique
+  name          String
+  passwordHash  String
+  role          UserRole  @default(OPERATOR)
+  createdAt     DateTime  @default(now())
+  auditLogs     AuditLog[]
+}
+
+enum UserRole {
+  ADMIN
+  OPERATOR
+  VIEWER
+}
+
+model AuditLog {
+  id         String   @id @default(cuid())
+  userId     String?
+  user       User?    @relation(fields: [userId], references: [id])
+  action     String
+  entityType String
+  entityId   String?
+  metadata   Json?
+  ipAddress  String?
+  createdAt  DateTime @default(now())
+
+  @@index([entityType, entityId])
+  @@index([createdAt])
+}
+
+// ============================================================
+// CENTRES & DOCTORS (master data)
+// ============================================================
+
+model Centre {
+  id           String        @id @default(cuid())
+  name         String
+  city         String
+  state        String
+  address      String
+  phone        String?
+  email        String?
+  googleCalendarId String?   // for booking adapter
+  active       Boolean       @default(true)
+  doctors      Doctor[]
+  appointments Appointment[]
+
+  @@index([city])
+}
+
+model Doctor {
+  id              String        @id @default(cuid())
+  name            String
+  centreId        String
+  centre          Centre        @relation(fields: [centreId], references: [id])
+  specialties     String[]      // e.g. ["pcos", "male_factor"]
+  languages       String[]      // e.g. ["hindi", "english"]
+  googleCalendarId String?
+  active          Boolean       @default(true)
+  appointments    Appointment[]
+
+  @@index([centreId])
+}
+
+// ============================================================
+// AGENT 1 · RESEARCH
+// ============================================================
+
+model ResearchReport {
+  id               String         @id @default(cuid())
+  title            String
+  executiveSummary String         @db.Text
+  marketTemp       Json           // string[]
+  competitorMoves  Json           // {competitor, observation}[]
+  audienceSignals  Json           // string[]
+  contentGaps      Json           // string[]
+  status           ReportStatus   @default(DRAFT)
+  createdAt        DateTime       @default(now())
+  publishedAt      DateTime?
+  opportunities    Opportunity[]
+
+  @@index([createdAt])
+}
+
+enum ReportStatus {
+  DRAFT
+  PUBLISHED
+  ARCHIVED
+}
+
+model Opportunity {
+  id              String          @id @default(cuid())
+  reportId        String
+  report          ResearchReport  @relation(fields: [reportId], references: [id])
+  title           String
+  audience        String          @db.Text
+  channels        String[]
+  budgetMinInr    Int
+  budgetMaxInr    Int
+  expectedOutcome String          @db.Text
+  confidence      Float           // 0-1
+  status          OpportunityStatus @default(PROPOSED)
+  promotedToCampaignId String?
+  createdAt       DateTime        @default(now())
+
+  @@index([reportId])
+  @@index([status])
+}
+
+enum OpportunityStatus {
+  PROPOSED
+  APPROVED
+  PROMOTED
+  REJECTED
+}
+
+// ============================================================
+// AGENT 2 · CAMPAIGN
+// ============================================================
+
+model Campaign {
+  id              String          @id @default(cuid())
+  name            String
+  channel         CampaignChannel
+  status          CampaignStatus  @default(DRAFT)
+  externalId      String?         // Meta campaign ID, Google Ads ID, etc.
+  budgetInr       Int
+  spendInr        Int             @default(0)
+  impressions     Int             @default(0)
+  clicks          Int             @default(0)
+  leadsCount      Int             @default(0)
+  startDate       DateTime
+  endDate         DateTime?
+  createdAt       DateTime        @default(now())
+  leads           Lead[]
+  creatives       Creative[]
+
+  @@index([status])
+  @@index([channel])
+}
+
+enum CampaignChannel {
+  META_INSTAGRAM
+  META_FACEBOOK
+  GOOGLE_SEARCH
+  GOOGLE_DISPLAY
+  WEBSITE
+}
+
+enum CampaignStatus {
+  DRAFT
+  PENDING_APPROVAL
+  ACTIVE
+  PAUSED
+  COMPLETED
+  REJECTED
+}
+
+model Creative {
+  id          String         @id @default(cuid())
+  campaignId  String
+  campaign    Campaign       @relation(fields: [campaignId], references: [id])
+  type        CreativeType
+  headline    String
+  body        String         @db.Text
+  imageUrl    String?
+  videoUrl    String?
+  status      CreativeStatus @default(DRAFT)
+  complianceChecked Boolean  @default(false)
+  createdAt   DateTime       @default(now())
+
+  @@index([campaignId])
+}
+
+enum CreativeType {
+  IMAGE
+  VIDEO
+  CAROUSEL
+  TEXT
+}
+
+enum CreativeStatus {
+  DRAFT
+  IN_REVIEW
+  APPROVED
+  LIVE
+  REJECTED
+}
+
+// ============================================================
+// LEADS — central entity
+// ============================================================
+
+model Lead {
+  id                String       @id @default(cuid())
+  fullName          String
+  phoneE164         String       @unique
+  email             String?
+  city              String
+  state             String?
+  preferredLanguage Language     @default(en)
+  source            LeadSource
+  campaignId        String?
+  campaign          Campaign?    @relation(fields: [campaignId], references: [id])
+  state_            LeadState    @default(NEW)
+  score             Int?
+  utmSource         String?
+  utmMedium         String?
+  utmCampaign       String?
+  formAnswers       Json?
+  consentCall       Boolean      @default(false)
+  consentWhatsapp   Boolean      @default(false)
+  consentSms        Boolean      @default(false)
+  consentEmail      Boolean      @default(false)
+  dndChecked        Boolean      @default(false)
+  capturedAt        DateTime     @default(now())
+  updatedAt         DateTime     @updatedAt
+  calls             Call[]
+  appointments      Appointment[]
+  messages          Message[]
+
+  @@index([state_])
+  @@index([capturedAt])
+  @@index([city])
+}
+
+enum Language {
+  hi
+  en
+  ta
+  te
+  bn
+  mr
+}
+
+enum LeadSource {
+  META_INSTAGRAM
+  META_FACEBOOK
+  WEBSITE_FORM
+  GOOGLE_SEARCH
+  GOOGLE_DISPLAY
+  WHATSAPP_INBOUND
+  REFERRAL
+  WALK_IN
+}
+
+enum LeadState {
+  NEW
+  ENRICHED
+  CALL_QUEUED
+  CALLING
+  CALL_COMPLETED
+  QUALIFIED
+  UNQUALIFIED
+  CALLBACK_REQUESTED
+  APPOINTMENT_BOOKED
+  CONFIRMED
+  ATTENDED
+  NO_SHOW
+  CONVERTED
+  NURTURE
+  LOST
+  DO_NOT_CONTACT
+}
+
+// ============================================================
+// AGENT 3 · CALLING
+// ============================================================
+
+model Call {
+  id                   String       @id @default(cuid())
+  leadId               String
+  lead                 Lead         @relation(fields: [leadId], references: [id])
+  attemptNumber        Int          @default(1)
+  status               CallStatus   @default(QUEUED)
+  outcome              CallOutcome?
+  exotelCallSid        String?      @unique
+  blandCallId          String?      @unique
+  durationSec          Int?
+  qualificationScore   Int?
+  qualificationReason  String?      @db.Text
+  sentiment            String?
+  capturedVariables    Json?
+  transcript           Json?        // {speaker, text, tMs}[]
+  summary              String?      @db.Text
+  recordingUrl         String?
+  costInr              Float?
+  startedAt            DateTime     @default(now())
+  endedAt              DateTime?
+
+  @@index([leadId])
+  @@index([status])
+  @@index([startedAt])
+}
+
+enum CallStatus {
+  QUEUED
+  DIALING
+  RINGING
+  IN_PROGRESS
+  COMPLETED
+  NO_ANSWER
+  BUSY
+  FAILED
+  VOICEMAIL
+  CANCELLED
+}
+
+enum CallOutcome {
+  CONNECTED_QUALIFIED
+  CONNECTED_UNQUALIFIED
+  CONNECTED_CALLBACK
+  NOT_CONNECTED
+  PENDING
+}
+
+// ============================================================
+// AGENT 4 · BOOKING
+// ============================================================
+
+model Appointment {
+  id               String            @id @default(cuid())
+  leadId           String
+  lead             Lead              @relation(fields: [leadId], references: [id])
+  centreId         String
+  centre           Centre            @relation(fields: [centreId], references: [id])
+  doctorId         String
+  doctor           Doctor            @relation(fields: [doctorId], references: [id])
+  status           AppointmentStatus @default(PROPOSED)
+  consultationType ConsultationType  @default(initial)
+  scheduledAt      DateTime
+  confirmedAt      DateTime?
+  attendedAt       DateTime?
+  externalEventId  String?           // Google Calendar event ID
+  notes            String?           @db.Text
+  createdAt        DateTime          @default(now())
+  updatedAt        DateTime          @updatedAt
+
+  @@index([leadId])
+  @@index([scheduledAt])
+  @@index([status])
+}
+
+enum AppointmentStatus {
+  PROPOSED
+  BOOKED
+  CONFIRMED
+  ATTENDED
+  NO_SHOW
+  RESCHEDULED
+  CANCELLED
+}
+
+enum ConsultationType {
+  initial
+  telehealth
+  follow_up
+}
+
+// ============================================================
+// AGENT 5 · FOLLOW-UP / MESSAGES
+// ============================================================
+
+model Message {
+  id            String         @id @default(cuid())
+  leadId        String
+  lead          Lead           @relation(fields: [leadId], references: [id])
+  direction     MessageDirection
+  channel       MessageChannel
+  templateName  String?
+  body          String         @db.Text
+  status        MessageStatus  @default(QUEUED)
+  externalId    String?        // WA message ID, MSG91 request ID, Resend ID
+  intent        MessageIntent? // for inbound replies
+  aiSuggestion  String?        @db.Text
+  scheduledFor  DateTime?
+  sentAt        DateTime?
+  deliveredAt   DateTime?
+  readAt        DateTime?
+  errorMessage  String?
+  createdAt     DateTime       @default(now())
+
+  @@index([leadId])
+  @@index([status])
+  @@index([direction])
+  @@index([scheduledFor])
+}
+
+enum MessageDirection {
+  OUTBOUND
+  INBOUND
+}
+
+enum MessageChannel {
+  WHATSAPP
+  SMS
+  EMAIL
+}
+
+enum MessageStatus {
+  QUEUED
+  SENDING
+  SENT
+  DELIVERED
+  READ
+  FAILED
+  CANCELLED
+}
+
+enum MessageIntent {
+  CONFIRMATION
+  RESCHEDULE
+  QUESTION
+  CANCELLATION
+  COMPLAINT
+  OTHER
+}
+
+// ============================================================
+// SYSTEM SETTINGS & CONNECTORS
+// ============================================================
+
+model ConnectorConfig {
+  id          String   @id @default(cuid())
+  name        String   @unique  // "exotel", "bland", "whatsapp", etc.
+  enabled     Boolean  @default(false)
+  configJson  Json?
+  lastSyncAt  DateTime?
+  healthStatus String  @default("disconnected") // connected|warning|disconnected
+  updatedAt   DateTime @updatedAt
+}
+
+model ComplianceTemplate {
+  id           String   @id @default(cuid())
+  name         String   @unique // template_name as approved with TRAI/WhatsApp
+  channel      MessageChannel
+  bodyTemplate String   @db.Text
+  variables    String[] // {{first_name}}, {{centre_name}}, etc.
+  dltTeId      String?  // for SMS templates
+  approved     Boolean  @default(false)
+  approvedAt   DateTime?
+  createdAt    DateTime @default(now())
+}
+
+model Webhook {
+  id          String   @id @default(cuid())
+  source      String   // "exotel", "bland", "whatsapp"
+  eventType   String
+  payload     Json
+  processed   Boolean  @default(false)
+  processedAt DateTime?
+  errorMessage String?
+  createdAt   DateTime @default(now())
+
+  @@index([source, processed])
+  @@index([createdAt])
+}
